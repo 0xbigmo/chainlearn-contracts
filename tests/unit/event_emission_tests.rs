@@ -39,6 +39,16 @@ mod progress_tracker_events {
         course_id
     }
 
+    fn create_course_with_id(env: &Env, client: &ProgressTrackerClient, id: &str) -> Symbol {
+        let course_id = Symbol::new(env, id);
+        let mut module_ids = Vec::new(env);
+        module_ids.push_back(Symbol::new(env, "mod_1"));
+        let mut quiz_ids = Vec::new(env);
+        quiz_ids.push_back(Symbol::new(env, "quiz_1"));
+        client.create_course(&course_id, &1, &1, &module_ids, &quiz_ids);
+        course_id
+    }
+
     #[test]
     fn test_create_course_emits_course_created_event() {
         let env = Env::default();
@@ -262,6 +272,150 @@ mod progress_tracker_events {
     }
 
     #[test]
+    fn test_pause_emits_paused_event() {
+        let env = Env::default();
+        let (admin, contract_id) = setup(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        client.grant_role(&admin, &admin, &progress_tracker::AdminRole::Pauser);
+
+        client.pause(&admin);
+
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        assert_eq!(
+            soroban_sdk::vec![&env, last],
+            soroban_sdk::vec![
+                &env,
+                (
+                    contract_id,
+                    (Symbol::new(&env, "paused"),).into_val(&env),
+                    (admin.clone(), env.ledger().timestamp()).into_val(&env),
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn test_unpause_emits_unpaused_event() {
+        let env = Env::default();
+        let (admin, contract_id) = setup(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        client.grant_role(&admin, &admin, &progress_tracker::AdminRole::Pauser);
+        client.pause(&admin);
+
+        client.unpause(&admin);
+
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        assert_eq!(
+            soroban_sdk::vec![&env, last],
+            soroban_sdk::vec![
+                &env,
+                (
+                    contract_id,
+                    (Symbol::new(&env, "unpaused"),).into_val(&env),
+                    (admin.clone(), env.ledger().timestamp()).into_val(&env),
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn test_transfer_admin_emits_admin_transfer_initiated_event() {
+        let env = Env::default();
+        let (admin, contract_id) = setup(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let new_admin = Address::generate(&env);
+        client.transfer_admin(&new_admin);
+
+        let initiated_at = env.ledger().timestamp();
+        let delay = client.admin_transfer_delay();
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        assert_eq!(
+            soroban_sdk::vec![&env, last],
+            soroban_sdk::vec![
+                &env,
+                (
+                    contract_id,
+                    (
+                        Symbol::new(&env, "admin_transfer_initiated"),
+                        new_admin.clone()
+                    )
+                        .into_val(&env),
+                    (
+                        admin.clone(),
+                        initiated_at,
+                        initiated_at.saturating_add(delay)
+                    )
+                        .into_val(&env),
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn test_accept_admin_emits_admin_transfer_accepted_event() {
+        let env = Env::default();
+        let (admin, contract_id) = setup(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let new_admin = Address::generate(&env);
+        client.transfer_admin(&new_admin);
+        let delay = client.admin_transfer_delay();
+        env.ledger().with_mut(|l| l.timestamp += delay);
+
+        client.accept_admin();
+
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        assert_eq!(
+            soroban_sdk::vec![&env, last],
+            soroban_sdk::vec![
+                &env,
+                (
+                    contract_id,
+                    (Symbol::new(&env, "admin_transfer_accepted"), new_admin).into_val(&env),
+                    (admin.clone(),).into_val(&env),
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn test_cancel_admin_transfer_emits_admin_transfer_cancelled_event() {
+        let env = Env::default();
+        let (admin, contract_id) = setup(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let new_admin = Address::generate(&env);
+        client.transfer_admin(&new_admin);
+
+        client.cancel_admin_transfer();
+
+        let all = env.events().all();
+        let last = all.last().expect("no events emitted");
+        assert_eq!(
+            soroban_sdk::vec![&env, last],
+            soroban_sdk::vec![
+                &env,
+                (
+                    contract_id,
+                    (Symbol::new(&env, "admin_transfer_cancelled"), new_admin).into_val(&env),
+                    (admin.clone(),).into_val(&env),
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn test_set_prerequisites_emits_prerequisites_set_event() {
     fn test_set_course_content_hash_emits_content_hash_set_event() {
         let env = Env::default();
         let (_admin, contract_id) = setup(&env);
@@ -269,6 +423,11 @@ mod progress_tracker_events {
         env.mock_all_auths();
 
         let course_id = create_course(&env, &client);
+        let prereq_id = create_course_with_id(&env, &client, "prereq_course");
+
+        let mut prerequisites = Vec::new(&env);
+        prerequisites.push_back(prereq_id.clone());
+        client.set_prerequisites(&course_id, &prerequisites);
         let content_hash = Symbol::new(&env, "abc123");
         client.set_course_content_hash(&course_id, &content_hash);
 
@@ -280,6 +439,8 @@ mod progress_tracker_events {
                 &env,
                 (
                     contract_id,
+                    (Symbol::new(&env, "prerequisites_set"), course_id).into_val(&env),
+                    (prerequisites,).into_val(&env),
                     (Symbol::new(&env, "content_hash_set"), course_id).into_val(&env),
                     (content_hash,).into_val(&env),
                 )
@@ -580,12 +741,15 @@ mod learn_token_events {
     }
 
     #[test]
+    fn test_add_to_whitelist_emits_whitelist_updated_event() {
     fn test_snapshot_emits_snapshot_created_event() {
         let env = Env::default();
         let (_admin, contract_id, _) = setup(&env);
         let client = LearnTokenClient::new(&env, &contract_id);
         env.mock_all_auths();
 
+        let address = Address::generate(&env);
+        client.add_to_whitelist(&address);
         let ledger_height = 42u32;
         env.ledger()
             .with_mut(|li| li.sequence_number = ledger_height);
@@ -599,6 +763,8 @@ mod learn_token_events {
                 &env,
                 (
                     contract_id,
+                    (Symbol::new(&env, "whitelist_updated"), address).into_val(&env),
+                    (true,).into_val(&env),
                     (Symbol::new(&env, "snapshot_created"),).into_val(&env),
                     (ledger_height,).into_val(&env),
                 )
@@ -607,11 +773,16 @@ mod learn_token_events {
     }
 
     #[test]
+    fn test_remove_from_whitelist_emits_whitelist_updated_event() {
     fn test_prune_snapshots_emits_snapshots_pruned_event() {
         let env = Env::default();
         let (_admin, contract_id, _) = setup(&env);
         let client = LearnTokenClient::new(&env, &contract_id);
         env.mock_all_auths();
+
+        let address = Address::generate(&env);
+        client.add_to_whitelist(&address);
+        client.remove_from_whitelist(&address);
 
         let holder = Address::generate(&env);
         env.ledger().with_mut(|li| li.sequence_number = 10);
@@ -682,6 +853,8 @@ mod learn_token_events {
                 &env,
                 (
                     contract_id,
+                    (Symbol::new(&env, "whitelist_updated"), address).into_val(&env),
+                    (false,).into_val(&env),
                     (Symbol::new(&env, "restriction_proposed"),).into_val(&env),
                     (restriction, initiated_at, effective_at).into_val(&env),
                 )
