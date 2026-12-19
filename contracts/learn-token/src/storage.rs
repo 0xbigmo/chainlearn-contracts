@@ -232,6 +232,11 @@ pub fn is_initialized(env: &Env) -> bool {
 /// Store the primary admin address and initialize the admins list (#212).
 pub fn set_admin(env: &Env, admin: &Address) {
     env.storage().persistent().set(&TokenDataKey::Admin, admin);
+    env.storage().persistent().extend_ttl(
+        &TokenDataKey::Admin,
+        PERSISTENT_TTL_THRESHOLD,
+        PERSISTENT_TTL_EXTEND_TO,
+    );
     add_admin(env, admin, &AdminRole::Admin);
 }
 
@@ -420,11 +425,15 @@ pub fn get_balance(env: &Env, address: &Address) -> i128 {
         .unwrap_or(0)
 }
 
-/// Set the balance for a given address.
+/// Set the balance for a given address and extend its persistent TTL.
 pub fn set_balance(env: &Env, address: &Address, amount: i128) {
-    env.storage()
-        .persistent()
-        .set(&TokenDataKey::Balance(address.clone()), &amount);
+    let key = TokenDataKey::Balance(address.clone());
+    env.storage().persistent().set(&key, &amount);
+    env.storage().persistent().extend_ttl(
+        &key,
+        PERSISTENT_TTL_THRESHOLD,
+        PERSISTENT_TTL_EXTEND_TO,
+    );
 }
 
 /// Get the total supply.
@@ -435,11 +444,16 @@ pub fn get_total_supply(env: &Env) -> i128 {
         .unwrap_or(0)
 }
 
-/// Set the total supply.
+/// Set the total supply and extend its persistent TTL.
 pub fn set_total_supply(env: &Env, amount: i128) {
     env.storage()
         .persistent()
         .set(&TokenDataKey::TotalSupply, &amount);
+    env.storage().persistent().extend_ttl(
+        &TokenDataKey::TotalSupply,
+        PERSISTENT_TTL_THRESHOLD,
+        PERSISTENT_TTL_EXTEND_TO,
+    );
 }
 
 /// Get the allowance for an owner-spender pair.
