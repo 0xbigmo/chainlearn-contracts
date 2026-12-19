@@ -47,6 +47,7 @@ pub fn validate_metadata_uri(_env: &Env, metadata_uri: &SorobanString) -> Result
 /// The unique credential ID.
 ///
 /// # Panics
+/// * If `to` is the zero address
 /// * If `metadata_uri` is empty, too short (< 8 chars), or malformed
 /// * If `course_id` does not correspond to a known course
 /// * If score is below the minimum threshold
@@ -61,6 +62,12 @@ pub fn mint_credential(
     score: u32,
     metadata_uri: &SorobanString,
 ) -> Result<u64, ContractError> {
+    // Zero address gate: reject minting to zero address
+    let zero_address = chainlearn_shared::zero_address(env);
+    if to == &zero_address {
+        return Err(ContractError::NotAuthorized);
+    }
+
     // Metadata URI gate: must be non-empty, >= 8 chars, with a valid scheme
     validate_metadata_uri(env, metadata_uri)?;
 
