@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Breaking Changes
+- credential-nft `credential_renewed`, `credential_metadata_updated` and `credential_display_set` event data now starts with the acting `admin` address: `(admin, new_expiry)`, `(admin, new_metadata_uri)` and `(admin, image_url, description, issuer_name)`. Topics are unchanged (#747). Indexers that decoded the old data tuples must decode the new shape.
+- credential-nft `update_credential_metadata` and `set_credential_display` return `CredentialRevoked` for a revoked credential, and `generate_certificate` returns `CredentialRevoked` for a learner whose credential for the course was revoked, even if the progress tracker still reports them eligible (#741).
 - learn-token `restriction_updated` event data now carries the full `TransferRestriction` (for example `Cooldown(n)` or `MaxAmount(m)`) instead of a bare symbol (#725). Indexers that decoded the old symbol must decode the enum.
 - credential-nft `initialize()` now requires authorization from `admin`, and rejects the
   zero address with `InvalidAddress` (#734). Deployment scripts must sign the call with the admin key.
@@ -18,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - learn-token and credential-nft now return distinct `ContractError` variants for pause, restriction, allowance, governance, admin-transfer, and mint failures that previously reused unrelated variants (#726, #743). New variants are appended at the end of each enum, so existing discriminants are unchanged, but integrations matching on the old values (for example `AlreadyInitialized` from pause/unpause, `NotFound` from mint eligibility checks, or `NotAuthorized` from zero-address checks) must be updated.
 
 ### Changed
+- credential-nft count semantics are documented as one rule (#742): revoked credentials are pruned from the learner and course indexes, so `get_credential_count` and `get_credentials_by_course_count` count active credentials only, while `get_total_credentials_count` is the lifetime number of IDs issued and includes revoked ones. Revoked IDs stay readable by `verify_credential` and are discoverable through `credential_revoked` events.
+- credential-nft `CredentialInfo` documents its time units (#745): `issued_at` is a Unix timestamp and `expires_at` is a ledger sequence. The stored layout is unchanged; converting either field would break existing entries, so that is deferred to a migration.
 - progress-tracker `set_prerequisites` rejects updates that would create a prerequisite cycle, so no course can become permanently unenrollable (#753)
 - progress-tracker `accept_admin` revokes the outgoing admin's `Admin`, `Minter` and `Pauser` role entries and emits `role_revoked` for each; role grants to other addresses survive a transfer (#752)
 - progress-tracker `create_course` rejects more than `MAX_QUIZZES_PER_COURSE` (64) quizzes; `export_progress` is bounded by the same cap (#751)
