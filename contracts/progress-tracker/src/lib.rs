@@ -624,7 +624,7 @@ impl ProgressTracker {
         score: u32,
     ) {
         Self::require_not_paused(&env);
-        learner.require_auth();
+        Self::require_stored_admin_auth(&env);
 
         // Verify enrollment
         let mut progress: ProgressInfo = env
@@ -710,7 +710,7 @@ impl ProgressTracker {
         quiz_scores: Vec<(Symbol, u32)>,
     ) -> Vec<Symbol> {
         Self::require_not_paused(&env);
-        learner.require_auth();
+        Self::require_stored_admin_auth(&env);
 
         let mut progress: ProgressInfo = env
             .storage()
@@ -900,7 +900,7 @@ impl ProgressTracker {
         new_score: u32,
     ) {
         Self::require_not_paused(&env);
-        learner.require_auth();
+        Self::require_stored_admin_auth(&env);
         Self::retake_quiz_in_place(&env, &learner, &course_id, quiz_id, new_score);
     }
 
@@ -2181,6 +2181,24 @@ impl ProgressTracker {
     /// # Panics
     /// * If `caller` does not authorize the call
     /// * If `caller` is neither `learner` nor `learner`'s active delegate
+    fn require_stored_admin_auth(env: &Env) {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&ProgressTrackerDataKey::Admin)
+            .expect("not initialized");
+        admin.require_auth();
+    }
+
+    fn require_quiz_grader(env: &Env, caller: &Address) {
+        caller.require_auth();
+        if !types::has_role(env, caller, &types::AdminRole::Admin)
+            && !types::has_role(env, caller, &types::AdminRole::Minter)
+        {
+            panic_with_error!(env, ContractError::NotAuthorized);
+        }
+    }
+
     fn require_learner_or_delegate(env: &Env, caller: &Address, learner: &Address) {
         caller.require_auth();
 
@@ -2332,7 +2350,7 @@ impl ProgressTracker {
         score: u32,
     ) {
         Self::require_not_paused(&env);
-        Self::require_learner_or_delegate(&env, &caller, &learner);
+        Self::require_quiz_grader(&env, &caller);
 
         let mut progress: ProgressInfo = env
             .storage()
@@ -2391,7 +2409,7 @@ impl ProgressTracker {
         quiz_scores: Vec<(Symbol, u32)>,
     ) -> Vec<Symbol> {
         Self::require_not_paused(&env);
-        Self::require_learner_or_delegate(&env, &caller, &learner);
+        Self::require_quiz_grader(&env, &caller);
 
         let mut progress: ProgressInfo = env
             .storage()
@@ -2456,7 +2474,7 @@ impl ProgressTracker {
         new_score: u32,
     ) {
         Self::require_not_paused(&env);
-        Self::require_learner_or_delegate(&env, &caller, &learner);
+        Self::require_quiz_grader(&env, &caller);
         Self::retake_quiz_in_place(&env, &learner, &course_id, quiz_id, new_score);
     }
 
@@ -5602,5 +5620,81 @@ mod tests {
         // sub_admin can now grant Pauser to another address
         client.grant_role(&sub_admin, &pauser, &AdminRole::Pauser);
         assert!(client.has_role(&pauser, &AdminRole::Pauser));
+    }
+
+    #[test]
+    fn test_batch_complete_module_edge_cases() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let course_id = Symbol::new(&env, "rust_batch");
+        client.create_course(&admin, &course_id, &3u32, &70u32);
+        let learner = Address::generate(&env);
+        client.enroll(&learner, &course_id);
+
+        // Batch size of 1
+        let single = soroban_sdk::vec![&env, 0u32];
+        assert_eq!(client.batch_complete_module(&learner, &course_id, &single), 1);
+
+        // Duplicate module IDs + remaining modules
+        let dup_and_rest = soroban_sdk::vec![&env, 0u32, 1u32, 1u32, 2u32];
+        client.batch_complete_module(&learner, &course_id, &dup_and_rest);
+        let progress = client.get_progress(&learner, &course_id).unwrap();
+        assert_eq!(progress.completed_modules.len(), 3);
+    }
+
+    #[test]
+    fn test_concurrent_five_enrollments_courses_and_stats() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let learner = Address::generate(&env);
+        let names = ["c1", "c2", "c3", "c4", "c5"];
+        for name in names {
+            let cid = Symbol::new(&env, name);
+            client.create_course(&admin, &cid, &2u32, &70u32);
+            client.enroll(&learner, &cid);
+        }
+
+        let courses = client.get_learner_courses(&learner);
+        assert_eq!(courses.len(), 5);
+
+        client.complete_module(&learner, &Symbol::new(&env, "c1"), &0u32);
+        client.complete_module(&learner, &Symbol::new(&env, "c2"), &0u32);
+        let stats = client.get_learner_stats(&learner);
+        assert_eq!(stats.enrolled_courses, 5);
+        assert_eq!(stats.total_modules_completed, 2);
+    }
+
+    #[test]
+    fn test_quiz_score_requires_grader_or_admin_authority() {
+        let env = Env::default();
+        let (admin, contract_id) = setup_contract(&env);
+        let client = ProgressTrackerClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let course_id = Symbol::new(&env, "quiz_auth");
+        client.create_course(&admin, &course_id, &1u32, &70u32);
+        let learner = Address::generate(&env);
+        let quiz_id = Symbol::new(&env, "q1");
+        client.enroll(&learner, &course_id);
+
+        // Learner alone cannot self-report a score via *_for
+        assert!(client
+            .try_submit_quiz_score_for(&learner, &learner, &course_id, &quiz_id, &100u32)
+            .is_err());
+
+        // Authorized grader (Admin/Minter) can submit and retake scores
+        let grader = Address::generate(&env);
+        client.grant_role(&admin, &grader, &AdminRole::Minter);
+        client.submit_quiz_score_for(&grader, &learner, &course_id, &quiz_id, &80u32);
+        assert!(client
+            .try_retake_quiz_for(&learner, &learner, &course_id, &quiz_id, &95u32)
+            .is_err());
+        client.retake_quiz_for(&grader, &learner, &course_id, &quiz_id, &95u32);
     }
 }
