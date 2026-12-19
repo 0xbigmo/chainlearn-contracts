@@ -576,21 +576,23 @@ impl ProgressTracker {
         // Notify indexers the moment eligibility flips to true, instead of
         // requiring them to poll get_progress (#96).
         if !was_eligible && progress.eligible_for_credential {
-            events::credential_eligible(env, learner, course_id);
+            Self::award_eligibility_achievements(env, learner, course_id);
+        }
+    }
 
-            // Award FirstCourse achievement when learner becomes eligible for credential
-            Self::earn_achievement(
-                env,
-                learner,
-                AchievementType::FirstCourse,
-                Some(course_id.clone()),
-            );
+    fn award_eligibility_achievements(env: &Env, learner: &Address, course_id: &Symbol) {
+        events::credential_eligible(env, learner, course_id);
 
-            // Check for CourseMaster achievement (5 courses completed)
-            let stats = Self::get_learner_stats(env.clone(), learner.clone());
-            if stats.courses_completed >= 5 {
-                Self::earn_achievement(env, learner, AchievementType::CourseMaster, None);
-            }
+        Self::earn_achievement(
+            env,
+            learner,
+            AchievementType::FirstCourse,
+            Some(course_id.clone()),
+        );
+
+        let stats = Self::get_learner_stats(env.clone(), learner.clone());
+        if stats.courses_completed >= 5 {
+            Self::earn_achievement(env, learner, AchievementType::CourseMaster, None);
         }
     }
 
@@ -839,10 +841,19 @@ impl ProgressTracker {
 
         events::quiz_submitted(env, learner, course_id, &quiz_id, score);
 
+        if score == 100 {
+            Self::earn_achievement(
+                env,
+                learner,
+                AchievementType::PerfectScore,
+                Some(course_id.clone()),
+            );
+        }
+
         // Notify indexers the moment eligibility flips to true, instead of
         // requiring them to poll get_progress (#96).
         if !was_eligible && progress.eligible_for_credential {
-            events::credential_eligible(env, learner, course_id);
+            Self::award_eligibility_achievements(env, learner, course_id);
         }
 
         true
@@ -970,10 +981,19 @@ impl ProgressTracker {
 
         events::quiz_retaken(env, learner, course_id, &quiz_id, previous_score, new_score);
 
+        if new_score == 100 {
+            Self::earn_achievement(
+                env,
+                learner,
+                AchievementType::PerfectScore,
+                Some(course_id.clone()),
+            );
+        }
+
         // Notify indexers the moment eligibility flips to true, instead of
         // requiring them to poll get_progress (#96).
         if !was_eligible && progress.eligible_for_credential {
-            events::credential_eligible(env, learner, course_id);
+            Self::award_eligibility_achievements(env, learner, course_id);
         }
     }
 
@@ -1214,9 +1234,11 @@ impl ProgressTracker {
     /// # Panics
     /// * If the learner is not enrolled in the course
     pub fn is_eligible_for_credential(env: Env, learner: Address, course_id: Symbol) -> bool {
-        let progress: ProgressInfo = env
-            .storage()
+        env.storage()
             .persistent()
+            .get::<_, ProgressInfo>(&ProgressTrackerDataKey::Progress(learner, course_id))
+            .map(|progress| progress.eligible_for_credential)
+            .unwrap_or(false)
             .get(&ProgressTrackerDataKey::Progress(
                 learner.clone(),
                 course_id.clone(),

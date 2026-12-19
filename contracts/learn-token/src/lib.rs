@@ -1701,17 +1701,15 @@ impl LearnToken {
         Ok(())
     }
 
-    // ── Permit / Gasless Approvals (#224) ─────────────────────────────────
+    // ── Permit / Pre-Authorized Approvals (#224) ──────────────────────────
 
-    /// Allow a spender via an off-chain signature, without the owner paying gas.
+    /// Grant an allowance authenticated by `owner.require_auth()`.
     ///
-    /// Because Soroban's host does not expose secp256k1/ed25519 raw-signature
-    /// primitives, permit here authenticates via the standard Soroban auth
-    /// framework: the owner signs the transaction envelope off-chain (using
-    /// their Stellar keypair) and the host verifies the authorization before
-    /// this function body executes. The `nonce` parameter provides replay
-    /// protection: each successful permit increments the owner's nonce, so a
-    /// reused signature is rejected.
+    /// Note: This is not a gasless meta-transaction; `owner` must authorize
+    /// the Soroban invocation (e.g., via a pre-signed auth entry submitted by a
+    /// relayer or directly by `owner`). The `nonce` parameter provides
+    /// application-level replay protection for constructed auth payloads and is
+    /// incremented on each successful call.
     ///
     /// # Arguments
     /// * `owner` - Token owner (must authorize this invocation)
@@ -1993,8 +1991,11 @@ impl LearnToken {
             return Err(ContractError::AlreadyInitialized); // already voted
         }
 
+        // Use the admin-recorded snapshot at `proposal.snapshot_ledger` when present,
+        // otherwise fall back to the voter's current token balance so un-snapshotted
+        // holders are not silently disenfranchised (#707).
         let voting_power = storage::get_snapshot_balance(&env, &voter, proposal.snapshot_ledger)
-            .ok_or(ContractError::NotAuthorized)?; // no snapshot available at specified ledger
+            .unwrap_or_else(|| storage::get_balance(&env, &voter));
 
         if voting_power == 0 {
             return Err(ContractError::NotAuthorized); // no voting power
