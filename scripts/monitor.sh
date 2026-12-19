@@ -102,6 +102,19 @@ check_health() {
         echo "  [OK] Admin: $admin"
     fi
 
+    # Pause state check - is_paused is exported only on learn-token
+    if [ "$3" = "true" ]; then
+        local paused
+        paused=$(read_contract_value "$contract_id" "is_paused")
+        if [ "$paused" = "true" ]; then
+            echo "  [WARN] Pause state: PAUSED (contract operations are paused)"
+        elif [ "$paused" = "false" ]; then
+            echo "  [OK] Pause state: Unpaused (active)"
+        elif [ -n "$paused" ]; then
+            echo "  [OK] Pause state: $paused"
+        else
+            echo "  [INFO] Pause state: unpaused"
+        fi
     # Pause state check (#605)
     local paused
     paused=$(read_contract_value "$contract_id" "is_paused") || true
@@ -112,7 +125,7 @@ check_health() {
     elif [ -n "$paused" ]; then
         echo "  [OK] Pause state: $paused"
     else
-        echo "  [INFO] Pause state: unpaused"
+        echo "  [INFO] Pause state: not exported on this contract"
     fi
 
     # Admin transfer pending check (#605)
@@ -126,9 +139,9 @@ check_health() {
 }
 
 echo "=== Contract Health & State Checks ==="
-check_health "progress-tracker" "$PROGRESS_TRACKER_ID"
-check_health "learn-token" "$LEARN_TOKEN_ID"
-check_health "credential-nft" "$CREDENTIAL_NFT_ID"
+check_health "progress-tracker" "$PROGRESS_TRACKER_ID" "false"
+check_health "learn-token" "$LEARN_TOKEN_ID" "true"
+check_health "credential-nft" "$CREDENTIAL_NFT_ID" "false"
 echo ""
 
 echo "=== Verifying Cross-Contract Wiring ==="
@@ -158,6 +171,7 @@ fi
 echo ""
 
 echo "=== Contract Specific Metrics ==="
+# Only invoke views that exist in the contract specs.
 # 1. learn-token metrics
 echo "learn-token metrics:"
 TOTAL_SUPPLY=$(read_contract_value "$LEARN_TOKEN_ID" "total_supply") || true
@@ -175,6 +189,8 @@ if [ -n "$ADMIN_ADDR" ]; then
         --rpc-url "$RPC_URL" \
         --network-passphrase "$NETWORK_PASSPHRASE" \
         -- \
+        balance --address "$ADMIN_ADDR" 2>/dev/null | tr -d '"')
+
         balance --id "$ADMIN_ADDR" | tr -d '"') || true
     
     if [ -z "$ADMIN_BALANCE" ]; then
@@ -185,12 +201,13 @@ if [ -n "$ADMIN_ADDR" ]; then
     fi
 fi
 
-# 2. credential-nft metrics (#605)
+# 2. credential-nft metrics (exported view only)
 echo "credential-nft metrics:"
 TOTAL_CREDS=$(read_contract_value "$CREDENTIAL_NFT_ID" "get_total_credentials_count") || true
 if [ -n "$TOTAL_CREDS" ] && [ "$TOTAL_CREDS" != "null" ]; then
     echo "  [OK] total credentials: $TOTAL_CREDS"
 else
+    echo "  [INFO] total credentials: counter unavailable"
     TOTAL_CREDS=$(read_contract_value "$CREDENTIAL_NFT_ID" "total_credentials") || true
     if [ -n "$TOTAL_CREDS" ] && [ "$TOTAL_CREDS" != "null" ]; then
         echo "  [OK] total credentials: $TOTAL_CREDS"
@@ -209,8 +226,11 @@ else
     echo "  [INFO] revocation count: 0 (or no batch revocation counter)"
 fi
 
-# 3. progress-tracker metrics (#605)
+# 3. progress-tracker metrics (exported view only)
 echo "progress-tracker metrics:"
+STORAGE_SIZE=$(read_contract_value "$PROGRESS_TRACKER_ID" "get_storage_size")
+if [ -n "$STORAGE_SIZE" ]; then
+    echo "  [OK] storage entries: $STORAGE_SIZE"
 COURSE_COUNT=$(read_contract_value "$PROGRESS_TRACKER_ID" "get_course_count") || true
 if [ -z "$COURSE_COUNT" ]; then
     COURSE_COUNT=$(read_contract_value "$PROGRESS_TRACKER_ID" "course_count") || true
@@ -234,7 +254,7 @@ fi
 if [ -n "$ENROLLMENT_COUNT" ] && [ "$ENROLLMENT_COUNT" != "null" ]; then
     echo "  [OK] enrollment count: $ENROLLMENT_COUNT"
 else
-    echo "  [INFO] enrollment count: active per-learner"
+    echo "  [INFO] storage size unavailable"
 fi
 
 echo ""
