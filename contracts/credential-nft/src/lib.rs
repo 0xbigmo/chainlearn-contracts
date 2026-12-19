@@ -14,7 +14,10 @@ use metadata::{
 };
 use mint::validate_metadata_uri;
 use soroban_sdk::xdr::ToXdr;
-use soroban_sdk::{contract, contracterror, contractimpl, Address, BytesN, Env, Symbol, Vec};
+use soroban_sdk::{
+    contract, contracterror, contractimpl, Address, BytesN, Env, String as SorobanString, Symbol,
+    Vec,
+};
 
 /// Subset of the progress-tracker interface used to verify course completion
 /// and the score a credential claims.
@@ -46,6 +49,8 @@ pub enum ContractError {
     InvalidScore = 6,
     /// Metadata URI is empty, too short, or has an invalid scheme (#553).
     InvalidMetadataUri = 7,
+    /// Renewal expiry ledger height must be 0 or in the future (#712).
+    InvalidExpiry = 8,
 }
 
 /// NFT credential contract for ChainLearn course certificates.
@@ -232,7 +237,7 @@ impl CredentialNft {
         to: Address,
         course_id: Symbol,
         score: u32,
-        metadata_uri: Symbol,
+        metadata_uri: SorobanString,
     ) -> Result<u64, ContractError> {
         Self::ensure_not_paused(&env)?;
         caller.require_auth();
@@ -312,7 +317,7 @@ impl CredentialNft {
     pub fn update_credential_metadata(
         env: Env,
         credential_id: u64,
-        new_metadata_uri: Symbol,
+        new_metadata_uri: SorobanString,
     ) -> Result<(), ContractError> {
         Self::ensure_not_paused(&env)?;
         let admin: Address = env
@@ -839,6 +844,19 @@ impl CredentialNft {
         };
         let cert_uri = Symbol::new(&env, uri_str);
         metadata::write_entry(&env, &cert_key, &cert_uri);
+
+        // If credential already minted, update metadata_uri in CredentialInfo
+        if let Some(cred_id) = env.storage().persistent().get::<_, u64>(&dup_key) {
+            let cred_key = CredentialDataKey::Credential(cred_id);
+            if let Some(mut info) = env
+                .storage()
+                .persistent()
+                .get::<_, CredentialInfo>(&cred_key)
+            {
+                info.metadata_uri = SorobanString::from_str(&env, uri_str);
+                metadata::write_entry(&env, &cred_key, &info);
+            }
+        }
 
         events::certificate_generated(&env, &learner, &course_id, &cert_uri);
 
@@ -2936,6 +2954,7 @@ mod tests {
     }
 
     #[test]
+    fn test_renew_credential_rejects_past_expiry() {
     fn test_generate_certificate_preserves_metadata_uri_and_rejects_revoked() {
         let env = Env::default();
         let (admin, contract_id, tracker_id) = setup_contract(&env);
@@ -2967,6 +2986,22 @@ mod tests {
         let (admin, contract_id, _tracker_id) = setup_contract(&env);
         let client = CredentialNftClient::new(&env, &contract_id);
         env.mock_all_auths();
+        env.ledger().with_mut(|l| l.sequence_number = 100);
+
+        let learner = Address::generate(&env);
+        let course_id = Symbol::new(&env, "rust_101");
+        let uri = SorobanString::from_str(&env, "ipfs://Qm1234567890abcdef");
+        let cred_id = client.mint_credential(&admin, &learner, &course_id, &85, &uri);
+        assert_eq!(client.get_credential(&cred_id).unwrap().metadata_uri, uri);
+
+        assert_eq!(
+            client.try_renew_credential(&cred_id, &50),
+            Err(Ok(ContractError::InvalidExpiry))
+        );
+        assert_eq!(
+            client.try_renew_credential(&cred_id, &100),
+            Err(Ok(ContractError::InvalidExpiry))
+        );
 
         let learner = Address::generate(&env);
         let course = Symbol::new(&env, "RUST101");
